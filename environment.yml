@@ -16,4 +16,5 @@ dependencies:
     - torchmetrics[image]
     - torchvision
     - tensorboard
+    - tqdm
 
