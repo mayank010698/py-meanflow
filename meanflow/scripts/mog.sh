@@ -1,0 +1,21 @@
+torchrun --standalone --nproc_per_node=1 --master_port=12345 \
+     train.py \
+    --output_dir=./tmp \
+    --dataset=mog \
+    --batch_size=128 \
+    --lr=1e-4 \
+    --eval_frequency=10 \
+    --epochs=80 \
+    --compute_fid \
+    --log_per_step=10 \
+    --tr_sampler=v1 \
+    --P_mean_t -0.6 \
+    --P_std_t 1.6 \
+    --P_mean_r -4.0 \
+    --P_std_r 1.6 \
+    --warmup_epochs  0\
+    --norm_p 0.75 \
+    --ratio 0.75 \
+    --dropout 0 \
+    --arch mlp \
+    --not_compile

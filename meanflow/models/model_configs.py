@@ -8,9 +8,11 @@ import torch.nn as nn
 from models.meanflow import MeanFlow
 
 from models.unet import SongUNet
+from models.mlp import MLP
 
 MODEL_ARCHS = {
     "unet": SongUNet,
+    "mlp": MLP
 }
 
 MODEL_CONFIGS = {
@@ -24,6 +26,11 @@ MODEL_CONFIGS = {
         "encoder_type": "standard",
         "decoder_type": "standard",
     },
+    "mlp":{
+        "dim":2,
+        "hidden":128,
+        "layers":10
+    }
 }
 
 

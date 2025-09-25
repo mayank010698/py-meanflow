@@ -23,11 +23,13 @@ from train_arg_parser import get_args_parser
 
 from training import distributed_mode
 from training.data_transform import get_transform_cifar, get_transform_mnist
-from training.eval_loop import eval_model
+from training.eval_loop_mog import eval_model_mog
 from training.load_and_save import load_model, save_model
 from training.train_loop import train_one_epoch, train_step
 from torchmetrics.aggregation import MeanMetric
 import models.rng as rng
+
+from mog import MoGDataset
 
 from torch.utils.tensorboard import SummaryWriter
 
@@ -64,6 +66,13 @@ def get_data_loader(args, is_for_fid):
             train=True,
             download=True,
             transform=transforms,
+        )
+    elif args.dataset == "mog":   # new MoG option
+        dataset = MoGDataset(
+            n_samples=getattr(args, "mog_samples", 20000),
+            dim=getattr(args, "mog_dim", 2),
+            n_components=getattr(args, "mog_components", 4),
+            seed=getattr(args, "seed", 42),
         )
     else:
         raise NotImplementedError(f"Unsupported dataset {args.dataset}")
@@ -161,10 +170,12 @@ def main(args):
         weight_decay=0.0
     )
 
-    warmup_iters = args.warmup_epochs * len(data_loader_train)
-    warmup_scheduler = torch.optim.lr_scheduler.LinearLR(optimizer, start_factor=1e-8 / args.lr, end_factor=1.0, total_iters=warmup_iters,)
-    main_scheduler = torch.optim.lr_scheduler.ConstantLR(optimizer, total_iters=args.epochs * len(data_loader_train), factor=1.0)
-    lr_schedule = torch.optim.lr_scheduler.SequentialLR(optimizer, schedulers=[warmup_scheduler, main_scheduler], milestones=[warmup_iters])
+    # warmup_iters = args.warmup_epochs * len(data_loader_train)
+    # warmup_scheduler = torch.optim.lr_scheduler.LinearLR(optimizer, start_factor=1e-8 / args.lr, end_factor=1.0, total_iters=warmup_iters,)
+    # main_scheduler = torch.optim.lr_scheduler.ConstantLR(optimizer, total_iters=args.epochs * len(data_loader_train), factor=1.0)
+    # lr_schedule = torch.optim.lr_scheduler.SequentialLR(optimizer, schedulers=[warmup_scheduler, main_scheduler], milestones=[warmup_iters])
+    
+    lr_schedule = torch.optim.lr_scheduler.ConstantLR(optimizer, total_iters=args.epochs * len(data_loader_train), factor=1.0)
 
     logger.info(f"Optimizer: {optimizer}")
     logger.info(f"Learning-Rate Schedule: {lr_schedule}")
@@ -225,7 +236,7 @@ def main(args):
             # Eval ema model:
             net_eval = model_without_ddp.net_ema
             ema_decay = net_eval.ema_decay
-            eval_stats = eval_model(model, net_eval, data_loader_fid, device, epoch=epoch, args=args, suffix=f'_ema{ema_decay}')
+            eval_stats = eval_model_mog(model, net_eval, data_loader_fid, device, epoch=epoch, args=args, suffix=f'_ema{ema_decay}')
             if log_writer is not None and "fid" in eval_stats:
                 logging.info(f"Eval {epoch + 1} epochs finished: FID_ema{ema_decay}: {eval_stats['fid']}")
                 log_writer.add_scalar(f"FID_ema{ema_decay}", eval_stats["fid"], epoch + 1)
@@ -234,17 +245,56 @@ def main(args):
             for i in range(len(model_without_ddp.ema_decays)):
                 net_eval = model_without_ddp._modules[f"net_ema{i + 1}"]
                 ema_decay = net_eval.ema_decay
-                eval_stats = eval_model(model, net_eval, data_loader_fid, device, epoch=epoch, args=args, suffix=f'_ema{ema_decay}')
+                eval_stats = eval_model_mog(model, net_eval, data_loader_fid, device, epoch=epoch, args=args, suffix=f'_ema{ema_decay}')
                 if log_writer is not None and "fid" in eval_stats:
                     logging.info(f"Eval {epoch + 1} epochs finished: FID_ema{ema_decay}: {eval_stats['fid']}")
                     log_writer.add_scalar(f"FID_ema{ema_decay}", eval_stats["fid"], epoch + 1)
 
             # Eval no-ema model:
             net_eval = model_without_ddp.net
-            eval_stats = eval_model(model, net_eval, data_loader_fid, device, epoch=epoch, args=args, suffix='_noema')
-            if log_writer is not None and "fid" in eval_stats:
-                logging.info(f"Eval {epoch + 1} epochs finished: FID w/o ema: {eval_stats['fid']}")
-                log_writer.add_scalar("FID", eval_stats["fid"], epoch + 1)
+            eval_stats = eval_model_mog(model, net_eval, data_loader_fid, device, epoch=epoch, args=args, suffix='_noema')
+            # replace your current block with this
+
+            if log_writer is not None:
+                if "fid" in eval_stats:
+                    # Image case (FID)
+                    logging.info(f"Eval {epoch + 1} epochs finished: FID w/o ema: {eval_stats['fid']:.4f}")
+                    log_writer.add_scalar("eval/FID", float(eval_stats["fid"]), epoch + 1)
+                elif "mog_loglik_mean" in eval_stats:
+                    # MoG case
+                    ll   = float(eval_stats.get("mog_loglik_mean", float("nan")))
+                    mmd  = float(eval_stats.get("mog_mmd_rbf", float("nan")))
+                    sw   = float(eval_stats.get("mog_sliced_w1", float("nan")))
+                    mc   = int(eval_stats.get("mog_modes_covered", -1))
+                    mcf  = float(eval_stats.get("mog_mode_coverage_frac", float("nan")))
+                    mstd = float(eval_stats.get("mog_mode_freq_std", float("nan")))
+                    k    = int(eval_stats.get("mog_K", -1))
+                    n    = int(eval_stats.get("mog_n_eval_per_rank", -1))
+
+                    logging.info(
+                        f"Eval {epoch + 1} epochs finished (MoG): "
+                        f"loglik={ll:.4f}, MMD={mmd:.6f}, SW={sw:.6f}, "
+                        f"modes_covered={mc}/{k}, coverage_frac={mcf:.3f}, mode_std={mstd:.4f}, n_eval={n}"
+                    )
+
+                    # TensorBoard scalars (namespaced under eval/mog/*)
+                    log_writer.add_scalar("eval/mog/loglik_mean", ll,  epoch + 1)
+                    log_writer.add_scalar("eval/mog/mmd_rbf",     mmd, epoch + 1)
+                    log_writer.add_scalar("eval/mog/sliced_w1",   sw,  epoch + 1)
+                    log_writer.add_scalar("eval/mog/modes_covered",      mc,  epoch + 1)
+                    log_writer.add_scalar("eval/mog/mode_coverage_frac", mcf, epoch + 1)
+                    log_writer.add_scalar("eval/mog/mode_freq_std",      mstd, epoch + 1)
+                    if k >= 0:
+                        log_writer.add_scalar("eval/mog/K", k, epoch + 1)
+                    if n >= 0:
+                        log_writer.add_scalar("eval/mog/n_eval_per_rank", n, epoch + 1)
+                else:
+                    # Unknown eval payload; log everything defensively
+                    logging.info(f"Eval {epoch + 1} epochs finished with stats: {eval_stats}")
+                    for k, v in eval_stats.items():
+                        if isinstance(v, (int, float)):
+                            log_writer.add_scalar(f"eval/{k}", float(v), epoch + 1)
+
 
         if args.test_run or args.eval_only:
             break

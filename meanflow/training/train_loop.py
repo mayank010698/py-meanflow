@@ -97,19 +97,24 @@ def train_one_epoch(
     tic = time.time()
     for data_iter_step, (samples, index) in enumerate(data_loader):
         steps = data_iter_step + len(data_loader) * epoch  # global step
-
+        steps = 0
+        
         optimizer.zero_grad()            
         if data_iter_step > 0 and args.test_run:
             break
 
+        
         samples = samples.to(device, non_blocking=True)
-        samples = samples * 2.0 - 1.0
+        # samples = samples * 2.0 - 1.0
 
-        samples, aug_cond = rng.augment_with_rng_control(augment_pipe, samples, args.seed, steps) if args.use_edm_aug else (samples, None)
+        # samples, aug_cond = rng.augment_with_rng_control(augment_pipe, samples, args.seed, steps) if args.use_edm_aug else (samples, None)
+        aug_cond = None
 
         if args.compile and epoch == args.start_epoch and data_iter_step == 0:
             logging.info(f"Compiling the first train step, this may take a while...")
         
+
+
         loss = rng.train_step_with_rng_control(compiled_train_step, model_without_ddp, steps, args.seed, samples, aug_cond)
         if args.compile:
             assert get_compiled_counts() > 0, "Compilation not triggered."
@@ -125,9 +130,21 @@ def train_one_epoch(
         if not math.isfinite(loss_value):
             raise ValueError(f"Loss is {loss_value}, stopping training")
 
+
+
         # update the parameters
+        # any_grad = any(p.grad is not None and p.grad.abs().max()>0 for p in model_without_ddp.parameters())
+        # print("any_grad:", any_grad)
+        # with torch.no_grad():
+        #     before = sum((p.data**2).sum() for p in model_without_ddp.parameters()).sqrt()
         optimizer.step()
+        # with torch.no_grad():
+        #     after = sum((p.data**2).sum() for p in model_without_ddp.parameters()).sqrt()
+        # print("Δparam_norm:", float(after - before))
+        # # optimizer.step()
         model_without_ddp.update_ema()  # moved to begin of train_step
+
+            
 
         # logging
         toc = time.time()

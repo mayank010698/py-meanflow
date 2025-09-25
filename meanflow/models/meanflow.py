@@ -34,13 +34,19 @@ class MeanFlow(nn.Module):
             update_ema_net(self.net, self._modules[f"net_ema{i + 1}"], num_updates)
 
     def forward_with_loss(self, x, aug_cond):
-
+        
         device = x.device
-        e = torch.randn_like(x).to(device)
+        
+        e = torch.randn_like(x).to(device)  
+        # e = torch.randn_like(x).to(device)
         t, r = sample_two_timesteps(self.args, num_samples=x.shape[0], device=device)
+        B = x.size(0)
+        
         t, r = t.view(-1, 1, 1, 1), r.view(-1, 1, 1, 1)
 
         z = (1 - t) * x + t * e
+
+        # v = e - x
         v = e - x
 
         # define network function
@@ -50,12 +56,20 @@ class MeanFlow(nn.Module):
 
         dtdt = torch.ones_like(t)
         drdt = torch.zeros_like(r)
-
+        
         with torch.amp.autocast("cuda", enabled=False):
             u_pred, dudt = torch.func.jvp(u_func, (z, t, r), (v, dtdt, drdt))
-        
+            # u_pred = u_func(z,t,r)
+            # print(z[:5])
+            # print(t[:5])
+            # print(r[:5])
+            # print(v[:5])
+            
+            # print()
             u_tgt = (v - (t - r) * dudt).detach()
-
+            # u_tgt = v.detach()
+            
+            # print(u_tgt)
             loss = (u_pred - u_tgt)**2
             loss = loss.sum(dim=(1, 2, 3))  # squared l2 loss
             
@@ -69,7 +83,7 @@ class MeanFlow(nn.Module):
     
     def sample(self, samples_shape, net=None, device=None):
         net = net if net is not None else self.net_ema                
-
+        
         e = torch.randn(samples_shape, dtype=torch.float32, device=device)
         z_1 = e
         t = torch.ones(samples_shape[0], device=device)
